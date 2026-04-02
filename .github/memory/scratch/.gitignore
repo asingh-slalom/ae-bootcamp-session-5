@@ -1,0 +1,4 @@
+# Ignore everything in this directory — scratch files are ephemeral, not committed
+*
+# Except this .gitignore itself
+!.gitignore
