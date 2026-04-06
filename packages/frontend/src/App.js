@@ -24,16 +24,18 @@ import {
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import './App.css';
 
-// INTENTIONAL ISSUE: API_URL should use environment variable or relative URL
-const API_URL = 'http://localhost:3001/api/todos';
+// Use relative URL for API
+const API_URL = '/api/todos';
 
 // React Query hook for fetching todos
 const useTodos = () => {
   return useQuery({
     queryKey: ['todos'],
-    // INTENTIONAL ISSUE: Missing error handling in query
     queryFn: async () => {
       const response = await fetch(API_URL);
+      if (!response.ok) {
+        throw new Error('Failed to fetch todos');
+      }
       const data = await response.json();
       return data;
     },
@@ -42,10 +44,16 @@ const useTodos = () => {
 
 function App() {
   const [newTodoTitle, setNewTodoTitle] = useState('');
+  const [editingId, setEditingId] = useState(null);
+  const [editingTitle, setEditingTitle] = useState('');
   const queryClient = useQueryClient();
 
   // Fetch todos using React Query
-  const { data: todos = [], isLoading } = useTodos();
+  const { data: todos = [], isLoading, isError } = useTodos();
+
+  // Calculate stats from todos
+  const incompleteTodos = todos.filter(todo => !todo.completed).length;
+  const completedTodos = todos.filter(todo => todo.completed).length;
 
   // Mutation for adding a new todo
   const addTodoMutation = useMutation({
@@ -76,15 +84,30 @@ function App() {
     },
   });
 
-  // INTENTIONAL ISSUE: Delete mutation not implemented
+  // Mutation for deleting a todo
   const deleteTodoMutation = useMutation({
     mutationFn: async (id) => {
-      // TODO: Implement delete functionality
-      console.log('Delete todo:', id);
-      // Missing: await fetch(`${API_URL}/${id}`, { method: 'DELETE' });
+      await fetch(`${API_URL}/${id}`, { method: 'DELETE' });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['todos'] });
+    },
+  });
+
+  // Mutation for editing a todo
+  const editTodoMutation = useMutation({
+    mutationFn: async ({ id, title }) => {
+      const response = await fetch(`${API_URL}/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title }),
+      });
+      return response.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['todos'] });
+      setEditingId(null);
+      setEditingTitle('');
     },
   });
 
@@ -103,8 +126,21 @@ function App() {
     deleteTodoMutation.mutate(id);
   };
 
-  // INTENTIONAL ISSUE: Edit functionality not implemented
-  // const handleEditTodo = (id, newTitle) => { ... }
+  const handleEditTodo = (id, currentTitle) => {
+    setEditingId(id);
+    setEditingTitle(currentTitle);
+  };
+
+  const handleSaveEdit = (id) => {
+    if (editingTitle.trim()) {
+      editTodoMutation.mutate({ id, title: editingTitle });
+    }
+  };
+
+  const handleCancelEdit = () => {
+    setEditingId(null);
+    setEditingTitle('');
+  };
 
   return (
     <Box
@@ -147,12 +183,14 @@ function App() {
                 placeholder="What needs to be done?"
                 variant="outlined"
                 size="medium"
+                data-testid="new-todo-input"
               />
               <Button
                 type="submit"
                 variant="contained"
                 startIcon={<AddIcon />}
                 sx={{ minWidth: 120 }}
+                data-testid="add-todo-button"
               >
                 Add
               </Button>
@@ -161,18 +199,38 @@ function App() {
         </Card>
 
         {isLoading && (
-          <Box sx={{ display: 'flex', justifyContent: 'center', my: 4 }}>
+          <Box sx={{ display: 'flex', justifyContent: 'center', my: 4 }} data-testid="loading-spinner">
             <CircularProgress />
           </Box>
         )}
 
-        {/* INTENTIONAL ISSUE: No empty state message when todos.length === 0 */}
+        {isError && (
+          <Card sx={{ mb: 3, bgcolor: 'error.light' }} data-testid="error-message">
+            <CardContent>
+              <Typography variant="body1" color="error.contrastText" align="center">
+                Error loading todos. Please try again later.
+              </Typography>
+            </CardContent>
+          </Card>
+        )}
 
-        <Card>
-          <List sx={{ p: 0 }}>
-            {todos.map((todo, index) => (
+        {!isLoading && !isError && todos.length === 0 && (
+          <Card sx={{ mb: 3 }} data-testid="empty-state">
+            <CardContent>
+              <Typography variant="body1" color="text.secondary" align="center">
+                No todos yet! Add one above to get started.
+              </Typography>
+            </CardContent>
+          </Card>
+        )}
+
+        {!isError && todos.length > 0 && (
+          <Card>
+            <List sx={{ p: 0 }}>
+              {todos.map((todo, index) => (
               <ListItem
                 key={todo.id}
+                data-testid={`todo-item-${todo.id}`}
                 sx={{
                   borderBottom: index < todos.length - 1 ? 1 : 0,
                   borderColor: 'divider',
@@ -181,45 +239,86 @@ function App() {
                   },
                 }}
               >
-                <Checkbox
-                  checked={todo.completed}
-                  onChange={() => handleToggleTodo(todo.id)}
-                  sx={{ mr: 2 }}
-                />
-                <Typography
-                  sx={{
-                    flex: 1,
-                    textDecoration: todo.completed ? 'line-through' : 'none',
-                    color: todo.completed ? 'text.secondary' : 'text.primary',
-                  }}
-                >
-                  {todo.title}
-                </Typography>
-                <Stack direction="row" spacing={1}>
-                  <IconButton
-                    size="small"
-                    color="primary"
-                    onClick={() => console.log('Edit not implemented')}
-                  >
-                    <EditIcon />
-                  </IconButton>
-                  <IconButton
-                    size="small"
-                    color="error"
-                    onClick={() => handleDeleteTodo(todo.id)}
-                  >
-                    <DeleteIcon />
-                  </IconButton>
-                </Stack>
+                {editingId === todo.id ? (
+                  // Edit mode
+                  <>
+                    <TextField
+                      fullWidth
+                      value={editingTitle}
+                      onChange={(e) => setEditingTitle(e.target.value)}
+                      size="small"
+                      autoFocus
+                      sx={{ mr: 2 }}
+                      data-testid={`edit-todo-input-${todo.id}`}
+                    />
+                    <Stack direction="row" spacing={1}>
+                      <Button
+                        size="small"
+                        variant="contained"
+                        onClick={() => handleSaveEdit(todo.id)}
+                        data-testid={`save-todo-button-${todo.id}`}
+                      >
+                        Save
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        onClick={handleCancelEdit}
+                        data-testid={`cancel-edit-button-${todo.id}`}
+                      >
+                        Cancel
+                      </Button>
+                    </Stack>
+                  </>
+                ) : (
+                  // Normal mode
+                  <>
+                    <Checkbox
+                      checked={todo.completed}
+                      onChange={() => handleToggleTodo(todo.id)}
+                      sx={{ mr: 2 }}
+                      data-testid={`toggle-todo-${todo.id}`}
+                    />
+                    <Typography
+                      sx={{
+                        flex: 1,
+                        textDecoration: todo.completed ? 'line-through' : 'none',
+                        color: todo.completed ? 'text.secondary' : 'text.primary',
+                      }}
+                      data-testid={`todo-title-${todo.id}`}
+                    >
+                      {todo.title}
+                    </Typography>
+                    <Stack direction="row" spacing={1}>
+                      <IconButton
+                        size="small"
+                        color="primary"
+                        onClick={() => handleEditTodo(todo.id, todo.title)}
+                        data-testid={`edit-todo-button-${todo.id}`}
+                      >
+                        <EditIcon />
+                      </IconButton>
+                      <IconButton
+                        size="small"
+                        color="error"
+                        onClick={() => handleDeleteTodo(todo.id)}
+                        data-testid={`delete-todo-button-${todo.id}`}
+                      >
+                        <DeleteIcon />
+                      </IconButton>
+                    </Stack>
+                  </>
+                )}
               </ListItem>
             ))}
           </List>
         </Card>
+        )}
 
-        {/* INTENTIONAL ISSUE: Stats always show 0 instead of calculating from todos */}
+        {/* Stats section */}
         <Box sx={{ mt: 3, display: 'flex', justifyContent: 'center', gap: 2 }}>
-          <Chip label={`${0} items left`} color="primary" />
-          <Chip label={`${0} completed`} color="success" />
+          <Chip label={`${incompleteTodos} items left`} color="primary" />
+          <Chip label={`${completedTodos} completed`} color="success" />
         </Box>
       </Container>
     </Box>
